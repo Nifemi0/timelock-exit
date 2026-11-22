@@ -133,6 +133,8 @@ The guard: selector `setExitFee`, exit 480 s (8 min) before execution. Both chan
 
 Timing by block timestamp: queued at 23:43:55, exit due 23:45:54, fired on Lasna at 23:47:26 (92 s after the due time, within the 2-minute clock's granularity, which the lead time absorbs), redeemed at 23:47:28. The change could not execute until 23:53:55: **387 s to spare**. The whole run cost the sentinel about 0.15 lREACT.
 
+**Cancel from the hosted app with MetaMask (22 Nov 2026).** A separate wallet minted, deposited, approved and armed an 8-minute-lead guard using only the app's buttons ([arm `0x323c…fa1b`](https://sepolia.basescan.org/tx/0x323c9d66651e1544684c2443cfa96b8e42a051b664928bd92d0f7c98c9cafa1b)). Governance queued `setExitFee(500)` ([`0x8d41…a935`](https://sepolia.basescan.org/tx/0x8d41b69f9bb900d831b9f2f5bcda14afa5427a816be8d51992f09b599ad5a935)). The app showed "Exit scheduled" with a countdown ([warning `0xa448…9321`](https://sepolia.basescan.org/tx/0xa448d1534064520994d878445017131289eaf07ed5d9e31c1f5a58df9c0a9321)); the depositor clicked "Cancel exit, stay in" ([`0xf52e…1797`](https://sepolia.basescan.org/tx/0xf52e05218ba0208dee0d540eaef3024e7307cb9a971915b7834c5bd6d9771797)), the sentinel dropped the exit and stopped its clock ([`0x2795…39ad4`](https://lasna.reactscan.net/tx/0x2795a656d15c408b5577b08df4f8f27ea8566a91699cbe24947f6f7af3039ad4)), and the shares were still in the vault after the exit time had passed.
+
 ### v1: exit immediately (15 Nov 2026)
 
 | Contract | Chain | Address |
