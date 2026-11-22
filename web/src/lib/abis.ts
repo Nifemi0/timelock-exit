@@ -8,6 +8,7 @@ export const exitGuardAbi = parseAbi([
   'function pendingOf(address user_, address vault_, bytes32 operationId_) view returns (uint8 status, uint64 dueAt, uint64 executesAt)',
   'function redeemableShares(address user_, address vault_) view returns (uint256)',
   'event ExitScheduled(address indexed user, address indexed vault, bytes32 indexed operationId, uint64 dueAt, uint64 executesAt)',
+  'event GuardArmed(address indexed user, address indexed vault, address indexed timelock, bool anyCallToVault, uint32 lead, bytes4[] selectors)',
   'event ExitCancelled(address indexed user, address indexed vault, bytes32 indexed operationId)',
   'event Exited(address indexed user, address indexed vault, bytes32 indexed operationId, uint256 shares, uint256 assets)',
   'event ExitSkipped(address indexed user, address indexed vault, bytes32 indexed operationId, uint8 reason)',

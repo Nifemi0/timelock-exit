@@ -9,6 +9,8 @@ export interface Guard {
   selectors: Hex[]
   /** Whether the reactive contract has mirrored this guard yet. Undefined when unknown. */
   synced?: boolean
+  /** Unix seconds of the latest GuardArmed for this depositor and vault. */
+  armedAt?: number
 }
 
 export type QueueStatus = 'pending' | 'executed' | 'cancelled'
@@ -26,6 +28,8 @@ export interface QueueItem {
   executesAt: number
   status: QueueStatus
   matched: boolean
+  /** Matches the rules but was queued before the guard was armed, so it can never trigger an exit. */
+  beforeGuard: boolean
   txHash: Hex
 }
 

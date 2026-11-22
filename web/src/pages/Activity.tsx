@@ -164,7 +164,7 @@ export function Activity() {
               </thead>
               <tbody>
                 {data.queue.map(item => (
-                  <tr key={item.key} className={item.matched ? '' : 'off'}>
+                  <tr key={item.key} className={item.matched && !item.beforeGuard ? '' : 'off'}>
                     <td>{item.title}</td>
                     <td>
                       <code>{item.call}</code>
@@ -172,7 +172,9 @@ export function Activity() {
                     <td className="num">{stamp(item.queuedAt)}</td>
                     <td className="num">{statusOf(item, now)}</td>
                     <td>
-                      <span className={item.matched ? 'tag b' : 'tag'}>{item.matched ? 'Matched' : 'Not in rules'}</span>
+                      <span className={item.matched && !item.beforeGuard ? 'tag b' : 'tag'}>
+                        {item.beforeGuard ? 'Before your guard' : item.matched ? 'Matched' : 'Not in rules'}
+                      </span>
                     </td>
                     <td>
                       <code>

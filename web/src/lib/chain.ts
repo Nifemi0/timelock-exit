@@ -191,7 +191,18 @@ export async function fetchGuard(a: LiveAddresses, user: Address): Promise<Guard
   } catch {
     synced = undefined
   }
-  return { armed, timelock, anyCallToVault, lead: Number(lead), selectors: [...selectors], synced }
+  // Guards react to changes queued after they were armed, so the queue needs this time.
+  let armedAt: number | undefined
+  try {
+    const arms = decoded(exitGuardAbi, 'GuardArmed', await history(a.exitGuard)).filter(
+      e => same(e.args.user as string, user) && same(e.args.vault as string, a.vault),
+    )
+    const last = arms[arms.length - 1]
+    if (last) armedAt = await timeOf(last.log)
+  } catch {
+    armedAt = undefined
+  }
+  return { armed, timelock, anyCallToVault, lead: Number(lead), selectors: [...selectors], synced, armedAt }
 }
 
 export async function fetchQueue(a: LiveAddresses, guard: Guard): Promise<QueueItem[]> {
@@ -211,6 +222,7 @@ export async function fetchQueue(a: LiveAddresses, guard: Guard): Promise<QueueI
       // TimelockController: 0 = unset (cancelled), 1 = done, anything else = ready time.
       const status: QueueStatus = timestamp === 0n ? 'cancelled' : timestamp === 1n ? 'executed' : 'pending'
       const selector = data.length >= 10 ? (data.slice(0, 10) as Hex) : null
+      const matched = matches(guard, a.vault, target, selector)
       return {
         key: `${id}-${index}`,
         operationId: id,
@@ -220,7 +232,8 @@ export async function fetchQueue(a: LiveAddresses, guard: Guard): Promise<QueueI
         queuedAt,
         executesAt: status === 'pending' ? Number(timestamp) : queuedAt + Number(delay),
         status,
-        matched: matches(guard, a.vault, target, selector),
+        matched,
+        beforeGuard: matched && guard.armedAt !== undefined && queuedAt < guard.armedAt,
         txHash: log.transactionHash,
       }
     }),

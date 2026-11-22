@@ -34,6 +34,7 @@ export const demoData: AppData = {
       executesAt: queuedAt + delay,
       status: 'pending',
       matched: true,
+      beforeGuard: false,
       txHash: '0x5e1f8c2a7d4b9e3f6a1c5d8b2e7f4a9c3d6b1e8f5a2c7d4b9e3f6a1c5d8ba07c',
     },
     {
@@ -47,6 +48,7 @@ export const demoData: AppData = {
       executesAt: loadedAt + 31,
       status: 'pending',
       matched: false,
+      beforeGuard: false,
       txHash: '0x2b7e4a9c1d6f3b8e5a2c7d4f9b1e6a3c8d5f2b7e4a9c1d6f3b8e5a2c7d4f19aa',
     },
   ],

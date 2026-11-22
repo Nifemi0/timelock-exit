@@ -24,6 +24,11 @@ const sameOp = (x: string, y: string) => x.toLowerCase() === y.toLowerCase()
  * The queued change the page is about: a live warning first, then a pending match, then the
  * latest exit, then anything pending.
  */
+/** HH:MM in UTC, short enough for the large stat figures. */
+function hhmm(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().slice(11, 16)
+}
+
 function pickFocus(data: AppData): Focus {
   const exitFor = (op: string) => data.exits.find(e => e.outcome === 'exited' && sameOp(e.operationId, op))
   const planFor = (op: string) => data.scheduled.find(s => sameOp(s.operationId, op))
@@ -32,7 +37,7 @@ function pickFocus(data: AppData): Focus {
   const active = data.scheduled.find(s => s.status === 'scheduled')
   if (active) return { item: itemFor(active.operationId), plan: active, exit: exitFor(active.operationId) }
 
-  const pendingMatch = data.queue.find(q => q.status === 'pending' && q.matched)
+  const pendingMatch = data.queue.find(q => q.status === 'pending' && q.matched && !q.beforeGuard)
   if (pendingMatch)
     return { item: pendingMatch, exit: exitFor(pendingMatch.operationId), plan: planFor(pendingMatch.operationId) }
 
@@ -74,10 +79,10 @@ export function Overview() {
   }
 
   const unexited = !!item && item.matched && item.status === 'pending' && !exit && !plan
-  // A reactive exit lands within seconds of queueing. A matching change that has waited
-  // longer without one was almost certainly queued before the guard existed, and the
-  // guard only reacts to new CallScheduled events, so it will never fire for it.
-  const inFlight = unexited && now - item!.queuedAt < 90
+  // Guards react to new CallScheduled events only. A matching change queued before the
+  // guard was armed will never fire; one that has waited over 90 s without an exit is
+  // treated the same way when the arm time is unknown.
+  const inFlight = unexited && !item!.beforeGuard && now - item!.queuedAt < 90
   const missed = unexited && !inFlight
   const latency = exit && item ? duration(exit.at - item.queuedAt) : undefined
   // In warn mode the exit is deliberately late; what matters is the margin it left.
@@ -254,6 +259,11 @@ export function Overview() {
                 <span className="tag">[ Your exit in ]</span>
                 <span className="num">{waiting ? clock(plan!.dueAt - now) : 'Now'}</span>
               </>
+            ) : stayed ? (
+              <>
+                <span className="tag">[ Exit was due ]</span>
+                <span className="num">{plan ? hhmm(plan.dueAt) : '--:--'}</span>
+              </>
             ) : margin ? (
               <>
                 <span className="tag">[ Out with time to spare ]</span>
@@ -308,19 +318,21 @@ export function Overview() {
             const fired = data.exits.some(e => e.outcome === 'exited' && sameOp(e.operationId, q.operationId))
             const qPlan = data.scheduled.find(s => sameOp(s.operationId, q.operationId))
             return (
-              <div className={q.matched ? 'q' : 'q off'} key={q.key}>
+              <div className={q.matched && !q.beforeGuard ? 'q' : 'q off'} key={q.key}>
                 <strong>{q.title}</strong>
                 <span className="num">{now >= q.executesAt ? 'Ready' : clock(q.executesAt - now)}</span>
                 <code>{q.call}</code>
-                <span className={q.matched ? 'tag b' : 'tag'}>
+                <span className={q.matched && !q.beforeGuard ? 'tag b' : 'tag'}>
                   {fired
                     ? 'Guard fired'
                     : qPlan?.status === 'scheduled'
                       ? `Exit at ${time(qPlan.dueAt)}`
                       : qPlan?.status === 'cancelled'
                         ? 'Exit cancelled'
-                        : q.matched
-                          ? 'Matches rules'
+                        : q.beforeGuard
+                          ? 'Before your guard'
+                          : q.matched
+                            ? 'Matches rules'
                           : 'Not in rules'}
                 </span>
               </div>
