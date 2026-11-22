@@ -1,26 +1,43 @@
 import { Link, useLocation } from 'react-router-dom'
+import { useAccount } from 'wagmi'
+import { writeContract } from 'wagmi/actions'
 import { Cap, TxLink } from '../components/bits'
 import { Rail } from '../components/Rail'
-import { amount, clock, duration, short } from '../lib/format'
-import { presets, presetsIn } from '../lib/rules'
-import { useAppData, useNow } from '../lib/useAppData'
-import type { AppData, ExitRecord, QueueItem } from '../lib/types'
+import { exitGuardAbi } from '../lib/abis'
+import { destination, live } from '../lib/config'
+import { amount, clock, duration, short, time } from '../lib/format'
+import { describeLead, presets, presetsIn } from '../lib/rules'
+import { useAppData, useNow, useViewedAddress } from '../lib/useAppData'
+import { useTx } from '../lib/useTx'
+import { wagmiConfig } from '../lib/wagmi'
+import type { AppData, ExitRecord, QueueItem, ScheduledExit } from '../lib/types'
 
 interface Focus {
   item?: QueueItem
   exit?: ExitRecord
+  plan?: ScheduledExit
 }
 
-/** The queued change the page is about: a pending match first, then the latest exit, then anything pending. */
+const sameOp = (x: string, y: string) => x.toLowerCase() === y.toLowerCase()
+
+/**
+ * The queued change the page is about: a live warning first, then a pending match, then the
+ * latest exit, then anything pending.
+ */
 function pickFocus(data: AppData): Focus {
-  const exitFor = (item: QueueItem) =>
-    data.exits.find(e => e.outcome === 'exited' && e.operationId === item.operationId)
+  const exitFor = (op: string) => data.exits.find(e => e.outcome === 'exited' && sameOp(e.operationId, op))
+  const planFor = (op: string) => data.scheduled.find(s => sameOp(s.operationId, op))
+  const itemFor = (op: string) => data.queue.find(q => sameOp(q.operationId, op))
+
+  const active = data.scheduled.find(s => s.status === 'scheduled')
+  if (active) return { item: itemFor(active.operationId), plan: active, exit: exitFor(active.operationId) }
 
   const pendingMatch = data.queue.find(q => q.status === 'pending' && q.matched)
-  if (pendingMatch) return { item: pendingMatch, exit: exitFor(pendingMatch) }
+  if (pendingMatch)
+    return { item: pendingMatch, exit: exitFor(pendingMatch.operationId), plan: planFor(pendingMatch.operationId) }
 
   const lastExit = data.exits.find(e => e.outcome === 'exited')
-  if (lastExit) return { item: data.queue.find(q => q.operationId === lastExit.operationId), exit: lastExit }
+  if (lastExit) return { item: itemFor(lastExit.operationId), exit: lastExit, plan: planFor(lastExit.operationId) }
 
   return { item: data.queue.find(q => q.status === 'pending') }
 }
@@ -29,17 +46,43 @@ export function Overview() {
   const data = useAppData()
   const { search } = useLocation()
   const now = useNow()
-  const { item, exit } = pickFocus(data)
+  const { item, exit, plan } = pickFocus(data)
   const { guard, position } = data
   const linked = data.mode === 'live'
+  const { address } = useAccount()
+  const viewed = useViewedAddress()
+  const { state: tx, run } = useTx()
 
-  const unexited = !!item && item.matched && item.status === 'pending' && !exit
+  const warned = plan?.status === 'scheduled' && !exit
+  const waiting = warned && now < plan!.dueAt
+  const firing = warned && now >= plan!.dueAt
+  const stayed = plan?.status === 'cancelled' && !exit
+  const canCancel = waiting && live !== undefined && !!address && !viewed.readOnly
+
+  async function cancelExit() {
+    if (!live || !plan) return
+    const a = live
+    await run('Exit cancelled', () =>
+      writeContract(wagmiConfig, {
+        chainId: destination.id,
+        address: a.exitGuard,
+        abi: exitGuardAbi,
+        functionName: 'cancel',
+        args: [a.vault, plan.operationId],
+      }),
+    )
+  }
+
+  const unexited = !!item && item.matched && item.status === 'pending' && !exit && !plan
   // A reactive exit lands within seconds of queueing. A matching change that has waited
   // longer without one was almost certainly queued before the guard existed, and the
   // guard only reacts to new CallScheduled events, so it will never fire for it.
   const inFlight = unexited && now - item!.queuedAt < 90
   const missed = unexited && !inFlight
   const latency = exit && item ? duration(exit.at - item.queuedAt) : undefined
+  // In warn mode the exit is deliberately late; what matters is the margin it left.
+  const margin = exit && plan && plan.executesAt > exit.at ? duration(plan.executesAt - exit.at) : undefined
+  const executesAt = plan?.executesAt || item?.executesAt
   const ticked = presetsIn(guard.selectors)
 
   let headline = (
@@ -75,6 +118,44 @@ export function Overview() {
         </b>{' '}
         returned to your wallet.{' '}
         {item ? `"${item.title}" was queued on ${position.vaultName}; your guard redeemed your shares before it could take effect.` : 'Your guard redeemed your shares.'}
+      </>
+    )
+  } else if (waiting) {
+    headline = (
+      <>
+        Exit
+        <br />
+        <em>scheduled.</em>
+      </>
+    )
+    lede = (
+      <>
+        {item ? `"${item.title}"` : 'A change matching your rules'} was queued on {position.vaultName}. Unless you cancel,
+        your guard redeems your shares at <b>{time(plan!.dueAt)} UTC</b>, {describeLead(guard.lead)} it can execute.
+        If the change is fine, cancel and stay in.
+      </>
+    )
+  } else if (firing) {
+    headline = (
+      <>
+        Exit
+        <br />
+        <em>in flight.</em>
+      </>
+    )
+    lede = <>The deadline has passed. Reactive Network's clock fires the exit on its next tick, then it confirms here.</>
+  } else if (stayed) {
+    headline = (
+      <>
+        You chose
+        <br />
+        <em>to stay.</em>
+      </>
+    )
+    lede = (
+      <>
+        You cancelled the exit for {item ? `"${item.title}"` : 'this change'}. Your shares stay in {position.vaultName}
+        {executesAt ? `; the change can execute at ${time(executesAt)} UTC` : ''}. Your guard keeps watching for new changes.
       </>
     )
   } else if (missed) {
@@ -129,6 +210,25 @@ export function Overview() {
           <h1 className="display">{headline}</h1>
           <p className="lede">{lede}</p>
           {data.error && <p className="tag a" style={{ marginTop: 18 }}>[ Read error ] {data.error}</p>}
+          {waiting && (
+            <>
+              <div className="cta">
+                <button className="btn fill" onClick={cancelExit} disabled={!canCancel || tx.pending !== undefined}>
+                  {tx.pending ? 'Confirm in wallet' : 'Cancel exit, stay in'}
+                </button>
+                <Link className="btn" to={{ pathname: '/app/activity', search }}>
+                  Review
+                </Link>
+              </div>
+              {!canCancel && (
+                <p className="tag" style={{ marginTop: 12 }}>
+                  {viewed.readOnly ? 'Read-only view: only the depositor can cancel.' : 'Connect the depositor wallet to cancel.'}
+                </p>
+              )}
+            </>
+          )}
+          {tx.error && <p className="tag a" style={{ marginTop: 12 }}>[ Error ] {tx.error}</p>}
+          {tx.done && <p className="tag b" style={{ marginTop: 12 }}>[ Done ] {tx.done}</p>}
           {!guard.armed && !data.loading && (
             <div className="cta">
               <Link className="btn fill" to={{ pathname: '/app/guards', search }}>
@@ -140,20 +240,43 @@ export function Overview() {
         <div className="stats">
           <div className="stat">
             <span className="tag">[ Change executes in ]</span>
-            <span className="num">{item && item.status === 'pending' ? (now >= item.executesAt ? 'Ready' : clock(item.executesAt - now)) : '--:--'}</span>
+            <span className="num">
+              {executesAt && (!item || item.status === 'pending')
+                ? now >= executesAt
+                  ? 'Ready'
+                  : clock(executesAt - now)
+                : '--:--'}
+            </span>
           </div>
           <div className="stat">
-            <span className="tag">[ Exit latency ]</span>
-            <span className="num">
-              {latency ? (
-                <>
-                  {latency.value}
-                  <small>{latency.unit}</small>
-                </>
-              ) : (
-                '--'
-              )}
-            </span>
+            {warned ? (
+              <>
+                <span className="tag">[ Your exit in ]</span>
+                <span className="num">{waiting ? clock(plan!.dueAt - now) : 'Now'}</span>
+              </>
+            ) : margin ? (
+              <>
+                <span className="tag">[ Out with time to spare ]</span>
+                <span className="num">
+                  {margin.value}
+                  <small>{margin.unit}</small>
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="tag">[ Exit latency ]</span>
+                <span className="num">
+                  {latency ? (
+                    <>
+                      {latency.value}
+                      <small>{latency.unit}</small>
+                    </>
+                  ) : (
+                    '--'
+                  )}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -165,8 +288,10 @@ export function Overview() {
         </div>
         <Rail
           queuedAt={item?.queuedAt}
-          executesAt={item?.executesAt}
+          executesAt={executesAt}
           exitAt={exit?.at}
+          scheduledAt={plan && !exit ? plan.dueAt : undefined}
+          cancelled={stayed}
           now={now}
           effect={item?.title}
           inFlight={inFlight}
@@ -180,14 +305,23 @@ export function Overview() {
           </Cap>
           {pending.length === 0 && <div className="empty">Nothing is queued on this timelock.</div>}
           {pending.map(q => {
-            const fired = data.exits.some(e => e.outcome === 'exited' && e.operationId === q.operationId)
+            const fired = data.exits.some(e => e.outcome === 'exited' && sameOp(e.operationId, q.operationId))
+            const qPlan = data.scheduled.find(s => sameOp(s.operationId, q.operationId))
             return (
               <div className={q.matched ? 'q' : 'q off'} key={q.key}>
                 <strong>{q.title}</strong>
                 <span className="num">{now >= q.executesAt ? 'Ready' : clock(q.executesAt - now)}</span>
                 <code>{q.call}</code>
                 <span className={q.matched ? 'tag b' : 'tag'}>
-                  {fired ? 'Guard fired' : q.matched ? 'Matches rules' : 'Not in rules'}
+                  {fired
+                    ? 'Guard fired'
+                    : qPlan?.status === 'scheduled'
+                      ? `Exit at ${time(qPlan.dueAt)}`
+                      : qPlan?.status === 'cancelled'
+                        ? 'Exit cancelled'
+                        : q.matched
+                          ? 'Matches rules'
+                          : 'Not in rules'}
                 </span>
               </div>
             )
@@ -242,6 +376,10 @@ export function Overview() {
           <div className={guard.armed && guard.anyCallToVault ? 'rule' : 'rule no'}>
             <span className="box">{guard.armed && guard.anyCallToVault ? '[x]' : '[ ]'}</span>
             Any change to the vault
+          </div>
+          <div className="kv">
+            <span className="tag">Exit timing</span>
+            <span>{guard.armed ? describeLead(guard.lead) : '--'}</span>
           </div>
           <div className="kv">
             <span className="tag">Vault</span>

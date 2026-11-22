@@ -76,13 +76,14 @@ export function HowItWorks() {
         <div className="lead">
           <span className="tag">// How it works</span>
           <h1 className="display sm">
-            Two events in,
+            Warned first,
             <br />
-            <em>one callback out.</em>
+            <em>out on time.</em>
           </h1>
           <p className="lede">
-            A reactive contract listens to two event streams on Base Sepolia and answers with a single action. There is
-            no server, bot or keeper anywhere in the loop.
+            A reactive contract watches the timelock, records a warning the moment a matching change is queued, and
+            fires your exit on Reactive Network's own clock at the deadline unless you cancel. There is no server, bot
+            or keeper anywhere in the loop.
           </p>
         </div>
       </section>
@@ -103,9 +104,9 @@ export function HowItWorks() {
           <p>When governance schedules an operation, the sentinel reads its target and function selector on-chain and checks them against each guard on that timelock.</p>
         </div>
         <div className="step">
-          <span className="n">03 · Exit</span>
-          <h3>A match becomes a redemption.</h3>
-          <p>The sentinel requests a callback. ExitGuard redeems your approved shares with you as owner and receiver. The timelock is still counting down.</p>
+          <span className="n">03 · Warn, then exit</span>
+          <h3>A match becomes a deadline.</h3>
+          <p>ExitGuard records the warning and its due time. Cancel and you stay. Otherwise Reactive's cron clock, which slows down when the deadline is far away to save fees, fires the exit in time and ExitGuard redeems your shares to you.</p>
         </div>
       </div>
 

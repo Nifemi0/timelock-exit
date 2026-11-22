@@ -2,6 +2,8 @@ import type { Address, Hex } from 'viem'
 
 export interface Guard {
   armed: boolean
+  /** Seconds before execution to exit; INSTANT (4294967295) exits at once. */
+  lead: number
   timelock?: Address
   anyCallToVault: boolean
   selectors: Hex[]
@@ -25,6 +27,20 @@ export interface QueueItem {
   status: QueueStatus
   matched: boolean
   txHash: Hex
+}
+
+export type ScheduleStatus = 'scheduled' | 'cancelled' | 'done'
+
+/** A warn-mode exit: recorded when a match is queued, fired at dueAt unless cancelled. */
+export interface ScheduledExit {
+  operationId: Hex
+  /** Unix seconds. */
+  dueAt: number
+  executesAt: number
+  status: ScheduleStatus
+  /** Transaction that recorded the warning on the destination chain. */
+  txHash: Hex
+  cancelTx?: Hex
 }
 
 export interface ExitRecord {
@@ -60,6 +76,7 @@ export interface AppData {
   guard: Guard
   queue: QueueItem[]
   exits: ExitRecord[]
+  scheduled: ScheduledExit[]
   position: Position
   loading: boolean
   error?: string

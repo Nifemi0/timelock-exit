@@ -1,16 +1,21 @@
 import { parseAbi } from 'viem'
 
 export const exitGuardAbi = parseAbi([
-  'function arm(address vault_, address timelock_, bool anyCallToVault_, bytes4[] selectors_)',
+  'function arm(address vault_, address timelock_, bool anyCallToVault_, uint32 lead_, bytes4[] selectors_)',
   'function disarm(address vault_)',
-  'function guardOf(address user_, address vault_) view returns (address timelock, bool anyCallToVault, bool armed, bytes4[] selectors)',
+  'function cancel(address vault_, bytes32 operationId_)',
+  'function guardOf(address user_, address vault_) view returns (address timelock, bool anyCallToVault, bool armed, uint32 lead, bytes4[] selectors)',
+  'function pendingOf(address user_, address vault_, bytes32 operationId_) view returns (uint8 status, uint64 dueAt, uint64 executesAt)',
   'function redeemableShares(address user_, address vault_) view returns (uint256)',
+  'event ExitScheduled(address indexed user, address indexed vault, bytes32 indexed operationId, uint64 dueAt, uint64 executesAt)',
+  'event ExitCancelled(address indexed user, address indexed vault, bytes32 indexed operationId)',
   'event Exited(address indexed user, address indexed vault, bytes32 indexed operationId, uint256 shares, uint256 assets)',
   'event ExitSkipped(address indexed user, address indexed vault, bytes32 indexed operationId, uint8 reason)',
 ])
 
 export const sentinelAbi = parseAbi([
   'function isGuarded(address timelock_, address user_, address vault_) view returns (bool)',
+  'function clockLevel() view returns (uint8)',
   'event ExitRequested(address indexed timelock, bytes32 indexed operationId, address indexed user, address vault, address target, bytes4 selector, uint256 delay)',
 ])
 

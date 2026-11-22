@@ -1,6 +1,6 @@
 # Deployment (testnet)
 
-This runs the whole loop on **Base Sepolia** and **Reactive Lasna**. None of these steps have been executed yet; record every address and transaction hash as you go, because the buildathon submission needs them.
+This runs the whole loop on **Base Sepolia** and **Reactive Lasna**. It was last run for v2 on 20 Nov 2026 (addresses and hashes in the README); record every address and transaction hash as you go, because the buildathon submission needs them.
 
 Use a throwaway testnet wallet. Never put a key that holds real funds in `.env`.
 
@@ -42,10 +42,12 @@ cast balance $ME --rpc-url $REACTIVE_RPC --ether
 The sentinel goes first, because `ExitGuard` stores its address immutably.
 
 ```bash
-forge create --broadcast --rpc-url $REACTIVE_RPC --private-key $PRIVATE_KEY src/TimelockSentinel.sol:TimelockSentinel --value 1ether --constructor-args $DESTINATION_CHAIN_ID
+forge create --broadcast --rpc-url $REACTIVE_RPC --private-key $PRIVATE_KEY src/TimelockSentinel.sol:TimelockSentinel --value 0.5ether --gas-limit 2800000 --constructor-args $DESTINATION_CHAIN_ID
 ```
 
 Save `Deployed to` as `SENTINEL_ADDR` in `.env`, then `source .env` again.
+
+Pass `--gas-limit` explicitly: without it the estimate came out too low on Lasna and the deploy failed with "code storage out of gas". Deployment used about 2.38M gas (about 0.24 lREACT). The `--value` funds reactive transactions: each matched event and each cron tick while an exit is pending costs about 0.0126 lREACT. 0.5 lREACT covered a full warn-cancel-exit run with 0.35 left.
 
 ## 3. Deploy ExitGuard (Base Sepolia)
 
@@ -97,10 +99,10 @@ Approve your vault shares to `ExitGuard`:
 cast send $DEMO_VAULT_ADDR "approve(address,uint256)" $EXIT_GUARD_ADDR $(cast max-uint) --rpc-url $BASE_SEPOLIA_RPC --private-key $PRIVATE_KEY
 ```
 
-Arm with the "any call to the vault" rule:
+Arm a warn-mode guard on `setExitFee` that exits 480 s (8 min) before execution. Use `4294967295` instead of `480` to exit immediately.
 
 ```bash
-cast send $EXIT_GUARD_ADDR "arm(address,address,bool,bytes4[])" $DEMO_VAULT_ADDR $DEMO_TIMELOCK_ADDR true "[]" --rpc-url $BASE_SEPOLIA_RPC --private-key $PRIVATE_KEY
+cast send $EXIT_GUARD_ADDR "arm(address,address,bool,uint32,bytes4[])" $DEMO_VAULT_ADDR $DEMO_TIMELOCK_ADDR false 480 "[$(cast sig 'setExitFee(uint256)')]" --rpc-url $BASE_SEPOLIA_RPC --private-key $PRIVATE_KEY
 ```
 
 **Save this transaction hash** (origin event for registry sync). After a few seconds, confirm the sentinel mirrored it:
@@ -117,17 +119,29 @@ Both should print `true`.
 
 ## 8. Queue the hostile change
 
-Schedule `setExitFee(9900)`, a 99% exit fee, on the timelock:
+Schedule `setExitFee(9900)`, a 99% exit fee, with a 600 s delay, so the exit is due 120 s after queueing. Each operation needs a fresh salt (the last argument before the delay) or the timelock rejects it as already scheduled:
 
 ```bash
-cast send $DEMO_TIMELOCK_ADDR "schedule(address,uint256,bytes,bytes32,bytes32,uint256)" $DEMO_VAULT_ADDR 0 $(cast calldata "setExitFee(uint256)" 9900) $(cast hash-zero) $(cast hash-zero) $DEMO_TIMELOCK_DELAY --rpc-url $BASE_SEPOLIA_RPC --private-key $PRIVATE_KEY
+cast send $DEMO_TIMELOCK_ADDR "schedule(address,uint256,bytes,bytes32,bytes32,uint256)" $DEMO_VAULT_ADDR 0 $(cast calldata "setExitFee(uint256)" 9900) $(cast hash-zero) 0x$(printf '%064x' $RANDOM) 600 --rpc-url $BASE_SEPOLIA_RPC --private-key $PRIVATE_KEY
 ```
 
 **Save this transaction hash** (origin event for the exit).
 
+Within a few seconds the warning is recorded. Status `1` is Scheduled, followed by the exit time and the execution time (get the operation id from the `CallScheduled` log or `hashOperation`):
+
+```bash
+cast call $EXIT_GUARD_ADDR "pendingOf(address,address,bytes32)(uint8,uint64,uint64)" $ME $DEMO_VAULT_ADDR <operationId> --rpc-url $BASE_SEPOLIA_RPC
+```
+
+To stay in instead, cancel before the exit time:
+
+```bash
+cast send $EXIT_GUARD_ADDR "cancel(address,bytes32)" $DEMO_VAULT_ADDR <operationId> --rpc-url $BASE_SEPOLIA_RPC --private-key $PRIVATE_KEY
+```
+
 ## 9. Watch the exit
 
-Within a few seconds your shares should be gone and your tokens back:
+After the exit time plus up to one clock period (about 2 minutes in this setup), your shares should be gone and your tokens back. `clockLevel()` on the sentinel shows which cron stream it is on (0 means none):
 
 ```bash
 cast call $DEMO_VAULT_ADDR "balanceOf(address)(uint256)" $ME --rpc-url $BASE_SEPOLIA_RPC
@@ -160,6 +174,8 @@ cast call $DEMO_VAULT_ADDR "exitFeeBps()(uint256)" --rpc-url $BASE_SEPOLIA_RPC
 |---|---|
 | `isGuarded` stays `false` | Sentinel is out of lREACT or in debt. Fund it, then `cast send $SENTINEL_ADDR "coverDebt()"`. |
 | `ExitRequested` appears on Lasna but nothing happens on Base | `ExitGuard` has no ETH or is in debt. Send it ETH, then call `coverDebt()` on it. |
+| Warning recorded but the exit never fires | The sentinel ran out of lREACT while waiting for the deadline (each cron tick is billed). Fund it and call `coverDebt()`; check `clockLevel()` is not 1 for long stretches. |
+| Callback emits `ExitSkipped` with reason `3` | The depositor cancelled. Expected. |
 | Callback arrives but emits `ExitSkipped` | Reason `1` (NothingToRedeem): shares not approved to `ExitGuard`. Reason `0`: guard not armed. |
 | Deploy to Lasna fails with an invalid opcode | Lasna may not support `cancun`. Set `evm_version = "paris"` in `foundry.toml` and rebuild. |
 | `forge create` rejects `--broadcast` | Older Foundry. Remove the flag. |

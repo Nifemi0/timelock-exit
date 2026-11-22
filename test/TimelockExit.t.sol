@@ -23,6 +23,13 @@ contract TimelockExitTest is Test {
     uint256 internal constant DEST_CHAIN = 84532;
     uint256 internal constant DELAY = 2 days;
     uint256 internal constant DEPOSIT = 1_000 ether;
+    uint32 internal constant INSTANT = type(uint32).max;
+    uint32 internal constant LEAD = 1 hours;
+    address internal constant CRON_SOURCE = 0x0000000000000000000000000000000000fffFfF;
+    uint256 internal constant CRON10 = 0x04463f7c1651e6b9774d7f85c85bb94654e3c46ca79b0c16fb16d4183307b687;
+    uint256 internal constant CRON100 = 0xb49937fb8970e19fd46d48f7e3fb00d659deac0347f79cd7cb542f0fc1503c70;
+    uint256 internal constant CRON1000 = 0xe20b31294d84c3661ddc8f423abb9c70310d0cf172aa2714ead78029b325e3f4;
+    uint256 internal constant CRON10000 = 0xd214e1d84db704ed42d37f538ea9bf71e44ba28bc1cc088b2f5deca654677a56;
 
     address internal admin = makeAddr("admin");
     address internal treasury = makeAddr("treasury");
@@ -207,7 +214,7 @@ contract TimelockExitTest is Test {
 
         assertTrue(sentinel.watching(address(timelock)));
         assertTrue(sentinel.isGuarded(address(timelock), bob, address(vault)));
-        (address user,,,) = sentinel.guardAt(address(timelock), 0);
+        (address user,,,,) = sentinel.guardAt(address(timelock), 0);
         assertEq(user, bob, "bob should have been moved into the freed slot");
     }
 
@@ -219,7 +226,7 @@ contract TimelockExitTest is Test {
         _relayLogs();
 
         assertEq(sentinel.guardCount(address(timelock)), 1, "re-arming must not duplicate the guard");
-        (,, bool anyCall, bytes4[] memory stored) = sentinel.guardAt(address(timelock), 0);
+        (,, bool anyCall,, bytes4[] memory stored) = sentinel.guardAt(address(timelock), 0);
         assertFalse(anyCall);
         assertEq(stored.length, 1);
         assertEq(stored[0], DemoVault.setTreasury.selector);
@@ -293,19 +300,235 @@ contract TimelockExitTest is Test {
         bytes4[] memory none = new bytes4[](0);
 
         vm.expectRevert(ExitGuard.EmptyRule.selector);
-        exitGuard.arm(address(vault), address(timelock), false, none);
+        exitGuard.arm(address(vault), address(timelock), false, INSTANT, none);
 
         vm.expectRevert(ExitGuard.ZeroAddress.selector);
-        exitGuard.arm(address(0), address(timelock), true, none);
+        exitGuard.arm(address(0), address(timelock), true, INSTANT, none);
 
         bytes4[] memory tooMany = new bytes4[](9);
         vm.expectRevert(abi.encodeWithSelector(ExitGuard.TooManySelectors.selector, 9, 8));
-        exitGuard.arm(address(vault), address(timelock), true, tooMany);
+        exitGuard.arm(address(vault), address(timelock), true, INSTANT, tooMany);
+    }
+
+
+    // ---------------------------------------------------------------------
+    // Warn mode: schedule, then exit at the deadline unless cancelled
+    // ---------------------------------------------------------------------
+
+    function test_WarnMode_SchedulesThenExitsAtDeadline() public {
+        _armWithLead(alice, true, LEAD, new bytes4[](0));
+        _relayLogs();
+
+        bytes memory hostile = abi.encodeCall(DemoVault.setExitFee, (9_900));
+        uint256 queuedAt = block.timestamp;
+        bytes32 id = _schedule(address(vault), hostile);
+        _relayLogs();
+
+        // The match is scheduled and recorded on the destination chain, but nothing moves yet.
+        assertEq(sentinel.scheduledCount(), 1, "exit should be scheduled");
+        assertTrue(sentinel.clockRunning(), "clock should start while an exit is pending");
+        assertEq(_cronTopic(), CRON10000, "47 h away: slowest clock");
+        _deliverCallbacks();
+
+        (ExitGuard.ExitStatus status, uint64 dueAt, uint64 executesAt) = exitGuard.pendingOf(alice, address(vault), id);
+        assertEq(uint8(status), uint8(ExitGuard.ExitStatus.Scheduled));
+        assertEq(dueAt, queuedAt + DELAY - LEAD, "due one lead before execution");
+        assertEq(executesAt, timelock.getTimestamp(id), "exact execution time read from the timelock");
+        assertEq(vault.balanceOf(alice), DEPOSIT, "still invested while warned");
+
+        // A tick before the deadline does nothing.
+        vm.warp(dueAt - 1);
+        _tick();
+        assertEq(_pendingCallbacks(), 0, "no exit before the deadline");
+
+        // At the deadline the clock fires the exit.
+        vm.warp(dueAt);
+        _tick();
+        _deliverCallbacks();
+        assertEq(vault.balanceOf(alice), 0);
+        assertEq(token.balanceOf(alice), DEPOSIT);
+        assertTrue(timelock.isOperationPending(id), "out before the change can execute");
+
+        // With nothing left to watch, the clock stops so idle ticks are not billed.
+        assertFalse(sentinel.clockRunning(), "clock should stop when idle");
+        assertEq(_cronTopic(), 0, "cron unsubscribed");
+    }
+
+    function test_WarnMode_CancelKeepsDepositorIn() public {
+        _armWithLead(alice, true, LEAD, new bytes4[](0));
+        _relayLogs();
+
+        bytes32 id = _schedule(address(vault), abi.encodeCall(DemoVault.setTreasury, (makeAddr("newTreasury"))));
+        _relayLogs();
+        _deliverCallbacks();
+
+        vm.prank(alice);
+        exitGuard.cancel(address(vault), id);
+        _relayLogs();
+
+        assertEq(sentinel.scheduledCount(), 0, "cancellation mirrored to the sentinel");
+        assertFalse(sentinel.clockRunning(), "clock stops once nothing is scheduled");
+        (ExitGuard.ExitStatus status,,) = exitGuard.pendingOf(alice, address(vault), id);
+        assertEq(uint8(status), uint8(ExitGuard.ExitStatus.Cancelled));
+
+        vm.warp(block.timestamp + DELAY);
+        _tick();
+        assertEq(_pendingCallbacks(), 0, "no exit after cancelling");
+        assertEq(vault.balanceOf(alice), DEPOSIT, "depositor stays in");
+    }
+
+    function test_WarnMode_CancelAfterRequestIsStillHonoured() public {
+        _armWithLead(alice, true, LEAD, new bytes4[](0));
+        _relayLogs();
+
+        bytes32 id = _schedule(address(vault), abi.encodeCall(DemoVault.setExitFee, (9_900)));
+        _relayLogs();
+        _deliverCallbacks();
+
+        // The deadline passes and the exit is requested, but the depositor cancels before delivery.
+        (, uint64 dueAt,) = exitGuard.pendingOf(alice, address(vault), id);
+        vm.warp(dueAt);
+        _tick();
+        vm.prank(alice);
+        exitGuard.cancel(address(vault), id);
+
+        vm.recordLogs();
+        _deliverCallbacks();
+        assertEq(vault.balanceOf(alice), DEPOSIT, "a cancelled exit must not run");
+        _assertSkipped(ExitGuard.SkipReason.Cancelled);
+    }
+
+    function test_WarnMode_LeadLongerThanDelayExitsAtOnce() public {
+        _armWithLead(alice, true, uint32(DELAY + 1), new bytes4[](0));
+        _relayLogs();
+
+        _schedule(address(vault), abi.encodeCall(DemoVault.setExitFee, (9_900)));
+        _relayLogs();
+
+        assertEq(sentinel.scheduledCount(), 0, "nothing to wait for");
+        _deliverCallbacks();
+        assertEq(token.balanceOf(alice), DEPOSIT, "exits immediately");
+    }
+
+    function test_WarnMode_MixedGuardsOnOneChange() public {
+        _armWithLead(alice, true, LEAD, new bytes4[](0));
+        _arm(bob, true, new bytes4[](0));
+        _relayLogs();
+
+        _schedule(address(vault), abi.encodeCall(DemoVault.setExitFee, (9_900)));
+        _relayLogs();
+        _deliverCallbacks();
+
+        assertEq(token.balanceOf(bob), DEPOSIT, "instant guard exits now");
+        assertEq(vault.balanceOf(alice), DEPOSIT, "warned guard waits");
+        assertEq(sentinel.scheduledCount(), 1);
+    }
+
+    function test_Clock_StepsDownAsDeadlineApproaches() public {
+        _armWithLead(alice, true, LEAD, new bytes4[](0));
+        _relayLogs();
+        bytes32 id = _schedule(address(vault), abi.encodeCall(DemoVault.setExitFee, (9_900)));
+        _relayLogs();
+        _deliverCallbacks();
+        (, uint64 dueAt,) = exitGuard.pendingOf(alice, address(vault), id);
+
+        assertEq(sentinel.clockLevel(), 4, "far away: every ~3 h");
+
+        vm.warp(dueAt - 20_000);
+        _tick();
+        assertEq(sentinel.clockLevel(), 3, "within ~6 h: every ~17 min");
+
+        vm.warp(dueAt - 2_000);
+        _tick();
+        assertEq(sentinel.clockLevel(), 2, "within ~35 min: every ~2 min, as a 15 min tolerance allows");
+
+        vm.warp(dueAt);
+        _tick();
+        _deliverCallbacks();
+        assertEq(token.balanceOf(alice), DEPOSIT);
+        assertEq(sentinel.clockLevel(), 0, "stopped");
+    }
+
+    function test_Clock_ShortLeadUsesFastClock() public {
+        // A 120 s lead gives a 30 s tolerance, which only the ~10 s clock can meet near the end.
+        _armWithLead(alice, true, 120, new bytes4[](0));
+        _relayLogs();
+        bytes32 id = _schedule(address(vault), abi.encodeCall(DemoVault.setExitFee, (9_900)));
+        _relayLogs();
+        _deliverCallbacks();
+        (, uint64 dueAt,) = exitGuard.pendingOf(alice, address(vault), id);
+
+        vm.warp(dueAt - 40);
+        _tick();
+        assertEq(sentinel.clockLevel(), 1, "40 s away with a 30 s tolerance: every ~10 s");
+    }
+
+    function test_Cancel_RevertsWhenNothingScheduled() public {
+        vm.prank(alice);
+        vm.expectRevert(ExitGuard.NotScheduled.selector);
+        exitGuard.cancel(address(vault), bytes32(uint256(1)));
+    }
+
+    function test_Notify_RejectsCallersOtherThanProxy() public {
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), callbackProxy));
+        exitGuard.notify(address(sentinel), alice, address(vault), bytes32(0), 0);
+    }
+
+    function test_Tick_IgnoresCronFromElsewhere() public {
+        IReactive.LogRecord memory record;
+        record.chainId = DEST_CHAIN;
+        record.contractAddress = CRON_SOURCE;
+        record.topic0 = CRON10;
+        vm.prank(SYSTEM_ADDR);
+        sentinel.react(record); // must not revert or act
+        assertEq(_pendingCallbacks(), 0);
     }
 
     // ---------------------------------------------------------------------
     // Helpers: the test stands in for users and for Reactive Network
     // ---------------------------------------------------------------------
+
+    /// @dev The cron topic the sentinel is subscribed to, or 0.
+    function _cronTopic() internal view returns (uint256 topic) {
+        uint256[4] memory topics = [CRON10, CRON100, CRON1000, CRON10000];
+        for (uint256 i = 0; i < 4; ++i) {
+            if (system.isSubscribed(address(sentinel), block.chainid, CRON_SOURCE, topics[i])) {
+                assertEq(topic, 0, "at most one cron subscription");
+                topic = topics[i];
+            }
+        }
+    }
+
+    /// @dev Deliver one cron tick from Reactive Network, if the sentinel is subscribed to one.
+    function _tick() internal {
+        uint256 topic = _cronTopic();
+        if (topic == 0) return;
+        IReactive.LogRecord memory record;
+        record.chainId = block.chainid;
+        record.contractAddress = CRON_SOURCE;
+        record.topic0 = topic;
+        record.opCode = 1;
+        record.data = abi.encode(block.number);
+        record.blockNumber = block.number;
+        vm.prank(SYSTEM_ADDR);
+        sentinel.react(record);
+    }
+
+    function _pendingCallbacks() internal view returns (uint256) {
+        return system.callbackCount() - deliveredCallbacks;
+    }
+
+    function _assertSkipped(ExitGuard.SkipReason reason_) internal {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 topic = keccak256("ExitSkipped(address,address,bytes32,uint8)");
+        for (uint256 i = 0; i < logs.length; ++i) {
+            if (logs[i].topics[0] == topic) {
+                assertEq(abi.decode(logs[i].data, (uint8)), uint8(reason_), "skip reason");
+                return;
+            }
+        }
+        fail();
+    }
 
     function _deposit(address user_, uint256 amount_) internal {
         token.mint(user_, amount_);
@@ -317,8 +540,12 @@ contract TimelockExitTest is Test {
     }
 
     function _arm(address user_, bool anyCallToVault_, bytes4[] memory selectors_) internal {
+        _armWithLead(user_, anyCallToVault_, INSTANT, selectors_);
+    }
+
+    function _armWithLead(address user_, bool anyCallToVault_, uint32 lead_, bytes4[] memory selectors_) internal {
         vm.prank(user_);
-        exitGuard.arm(address(vault), address(timelock), anyCallToVault_, selectors_);
+        exitGuard.arm(address(vault), address(timelock), anyCallToVault_, lead_, selectors_);
     }
 
     function _schedule(address target_, bytes memory data_) internal returns (bytes32 id) {

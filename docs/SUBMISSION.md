@@ -29,39 +29,43 @@ Do not enter "Every Second Counts": it requires latency measurements, and this p
 | Repository | https://github.com/Nifemi0/timelock-exit |
 | Demo video | |
 | Live app | https://timelock-exit.vercel.app (proven exit: https://timelock-exit.vercel.app/app?account=0x5f5cE7c47f5382e4198870D1904650BF1b88232F) |
-| TimelockSentinel (Reactive Lasna) | 0xa00b864fFBC6992195fFB649F5BC36a50fBD6D59 |
-| ExitGuard (Base Sepolia) | 0x85703e534Fd619eE55484D59259F84fC0340Cd2a |
-| Demo TimelockController (Base Sepolia) | 0x65503cE4DeC92399b0d1dc08e2b53fc47c03901e |
-| DemoVault (Base Sepolia) | 0x8687F31ebF4e4CCf7d0c1D6082eE7F34D91BB5D2 |
-| Tx 1: guard armed (origin, Base Sepolia) | 0x88c0686c360505948693de77c32cbffb5351023a4a198b9334feb6aeae3d04dd |
-| Tx 2: guard mirrored (reactive, Lasna) | 0xabb7559927a43e48872701fa0ea16403785480819523b5b5b69b31bebe973e46 |
-| Tx 3: change queued (origin, Base Sepolia) | 0xc8346cfae930df95651e1e51538b19c79c8ab25325c69547fec2eef079b11a32 |
-| Tx 4: exit requested (reactive, Lasna) | 0xe88744158aa14cdc8d08737cc25b18425a029d4ff08b907ea80b21a331607a79 |
-| Tx 5: exit delivered (callback, Base Sepolia) | 0x1680900f6cec81d1493cbc4f9f62eea7fddbc1871b896c016f5dfa82b8359869 |
-| Measured latency | About 1 s from queueing (block 59289096) to exit (block 59289104), with a 300 s timelock delay |
+| TimelockSentinel v2 (Reactive Lasna) | 0xC36C9d6d737D31B6c6ABf4E1338Ba1bC3b05Dc7a |
+| ExitGuard v2 (Base Sepolia) | 0x8b688A5485ab43769bb9C03f6A6235A74939d58A |
+| Demo TimelockController (Base Sepolia) | 0x206f44eA3e211eaC401EAfF7c35C568413227c67 |
+| DemoVault (Base Sepolia) | 0x1839423CFb5A7d2798F847CacAD650062aB7E143 |
+| Tx 1: guard armed, 8 min lead (origin, Base Sepolia) | 0xd41a1ce902252b213df2f4dd2093dd78a762ddd72bd18fb2784d2c85c1582635 |
+| Tx 2: guard mirrored (reactive, Lasna) | 0x6e97b3b1c5ce1a3c4dda955615365b37e87da3613e7e0bc5534037129dc1554c |
+| Tx 3: 99% fee change queued (origin, Base Sepolia) | 0x44e1fd0212e960973c49062f800ac517b470fd48a6c87da24dd3208774bbe959 |
+| Tx 4: matched and scheduled (reactive, Lasna) | 0x9f4a86f0fc83ea6a0edce62b1eeeeca61dc51aea78293750acc1692bb788bc00 |
+| Tx 5: warning recorded (callback, Base Sepolia) | 0xb7c97bb601d73935409125624a534baec3da3ecd8c5017f309310b3ebd457b2e |
+| Tx 6: cron tick fires the exit at the deadline (reactive, Lasna) | 0xa9ee0cf13a25d5b9133c21a4dedab002364c6be375d79b3ed6cd883b7d5ee446 |
+| Tx 7: exit delivered (callback, Base Sepolia) | 0xf806af8f21b03bbd5c9d35bbea7a636b4b1f97a05832a02e85a5f36fd602b51f |
+| Cancel path | A second change (1% fee) was queued, warned (0xf13704b74ae1366d5047b012155a0a39cc08afc1575586a1a00c3f5799c297da) and cancelled by the depositor (0xd46ffc3a0edb825c20f5526b53a04f64b459cf30efd2e59b355bc4d9a919580a); the sentinel dropped it (0x19bcb736b2e9dbfdde930e26fb0a534aada5d4212be939881c25a70cf9cfbdd8) |
+| Timing | Exit landed 387 s before the change could execute (10 min delay, 8 min lead) |
+| v1 (exit immediately, 15 Nov) | Sentinel 0xa00b864fFBC6992195fFB649F5BC36a50fBD6D59, ExitGuard 0x85703e534Fd619eE55484D59259F84fC0340Cd2a; exit about 1 s after queueing; hashes in the README |
 
 ## Draft submission text
 
 **Name:** Timelock Exit
 
-**One line:** Leave before the upgrade lands: a reactive contract reads a protocol's timelock queue for you and redeems your deposit the moment a change you care about is queued.
+**One line:** Leave before the upgrade lands: a reactive contract reads a protocol's timelock queue for you, warns you when a change you care about is queued, and redeems your deposit before it can execute unless you cancel.
 
 **Description:**
 
 Protocols put admin changes behind a timelock so depositors have time to leave. That only protects people who are watching the queue, and almost nobody is.
 
-Timelock Exit lets a depositor leave one standing instruction: "if a change like this is queued on this timelock, redeem my vault shares back to me." A reactive contract on Reactive Network subscribes to `CallScheduled` on the protocol's unmodified OpenZeppelin `TimelockController`, decodes the queued call, matches it against each depositor's rule, and calls back to redeem their ERC-4626 shares, long before the delay expires.
+Timelock Exit lets a depositor leave one standing instruction: "if a change like this is queued on this timelock, warn me, and unless I cancel, get me out an hour before it can execute." A reactive contract on Reactive Network subscribes to `CallScheduled` on the protocol's unmodified OpenZeppelin `TimelockController`, decodes the queued call and matches it against each depositor's rule. A match becomes a warning on the depositor's chain with the exact exit time. If they cancel, they stay in. If they do nothing, the reactive contract fires the exit at the deadline from Reactive's own cron and their ERC-4626 shares are redeemed to them.
 
-Reactive does two jobs. It mirrors the guard registry from destination-chain events, so users only transact on the chain their funds are on and the contract subscribes to and unsubscribes from timelocks at runtime. And it turns a governance event into an on-chain action with no bot or server.
+Reactive does three jobs. It mirrors the guard registry from destination-chain events, so users only transact on the chain their funds are on and the contract subscribes to and unsubscribes from timelocks at runtime. It turns a governance event into an on-chain warning with no bot or server. And it keeps time: it listens to the slowest cron stream that still meets the nearest deadline and speeds up as the deadline approaches, so a 48-hour timelock costs about 50 ticks rather than 16,000.
 
 The destination contract never holds funds: it can only redeem a user's approved shares to that same user.
 
 **How it maps to the judging criteria:**
 
-- *Execution:* full loop on Base Sepolia and Lasna; hashes above.
-- *Integration:* the reactive contract maintains state, manages dynamic subscriptions, decodes calldata and applies per-user rules. Remove it and nothing works.
+- *Execution:* full loop on Base Sepolia and Lasna, both the cancel path and the deadline exit; hashes above.
+- *Integration:* the reactive contract maintains state, manages dynamic subscriptions to timelocks and to cron streams, decodes calldata, applies per-user rules and keeps a schedule. Remove it and nothing works.
 - *Usefulness:* replaces monitoring that professional teams run by hand today.
-- *Craft:* 16 tests including the end-to-end loop, documented trust model and limitations, step-by-step deployment guide.
+- *Craft:* 26 tests including the end-to-end loop, warn mode, cancel races and clock step-down; documented trust model and limitations, including a live failure that shaped the design; step-by-step deployment guide.
 
 ## Before you click submit
 

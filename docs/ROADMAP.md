@@ -2,7 +2,7 @@
 
 Deadline: **5 December 2026, 21:00 (UTC+1)**. Plan to submit on 4 December and keep the last day as buffer.
 
-## Where things stand (14 Nov)
+## Where things stand (21 Nov)
 
 - [x] Idea chosen and checked against the 23 existing entries and Reactive's 10 official demos
 - [x] Contracts written: `ExitGuard`, `TimelockSentinel`, demo vault and token
@@ -12,6 +12,9 @@ Deadline: **5 December 2026, 21:00 (UTC+1)**. Plan to submit on 4 December and k
 - [x] Deployed to testnet and full loop proven (15 Nov): exit about 1 s after queueing
 - [x] Frontend built: five pages in `web/`, running on demo data
 - [x] Frontend connected to deployed contracts; every wallet action (mint, deposit, approve, arm) tested from the hosted app with MetaMask on 16 Nov, ending in an automatic exit
+- [x] v2, warn then exit (20 Nov): depositors choose a lead time, get a warning with the exit time, and can cancel. Progressive cron clock so deadlines are cheap. 26 of 26 tests pass; cancel path and deadline exit proven live
+- [ ] Test the v2 cancel button from the hosted app with MetaMask
+- [ ] Show sentinel health (lREACT balance, debt) in the app, since a dry sentinel misses exits silently
 - [ ] Demo video
 - [ ] Registered and submitted on DoraHacks
 

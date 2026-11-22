@@ -2,7 +2,7 @@ import { createPublicClient, decodeEventLog, decodeFunctionData, http, type Abi,
 import { baseRpc, destination, historyFromBlock, lasna, type LiveAddresses } from './config'
 import { exitGuardAbi, knownCallsAbi, sentinelAbi, timelockAbi, tokenAbi, vaultAbi } from './abis'
 import { short } from './format'
-import type { ExitRecord, Guard, Position, QueueItem, QueueStatus } from './types'
+import type { ExitRecord, Guard, Position, QueueItem, QueueStatus, ScheduledExit } from './types'
 
 /**
  * Chain access for live mode.
@@ -20,7 +20,7 @@ const reactive = createPublicClient({ chain: lasna, transport: http() })
 const CHUNK = 50_000n
 /** Live scan covers at most this many chunks after the snapshot (about 5.5 hours). Regenerate the snapshot with `node web/scripts/snapshot.mjs` after queueing a change. */
 const MAX_TAIL_CHUNKS = 2n
-const SKIP_REASONS = ['Guard not armed', 'Nothing to redeem', 'Redeem failed']
+const SKIP_REASONS = ['Guard not armed', 'Nothing to redeem', 'Redeem failed', 'Cancelled']
 
 interface RawLog {
   topics: [Hex, ...Hex[]]
@@ -172,13 +172,13 @@ const same = (x: string, y: string) => x.toLowerCase() === y.toLowerCase()
 // ---------------------------------------------------------------------------
 
 export async function fetchGuard(a: LiveAddresses, user: Address): Promise<Guard> {
-  const [timelock, anyCallToVault, armed, selectors] = await base.readContract({
+  const [timelock, anyCallToVault, armed, lead, selectors] = await base.readContract({
     address: a.exitGuard,
     abi: exitGuardAbi,
     functionName: 'guardOf',
     args: [user, a.vault],
   })
-  if (!armed) return { armed: false, anyCallToVault: false, selectors: [] }
+  if (!armed) return { armed: false, lead: 0, anyCallToVault: false, selectors: [] }
 
   let synced: boolean | undefined
   try {
@@ -191,7 +191,7 @@ export async function fetchGuard(a: LiveAddresses, user: Address): Promise<Guard
   } catch {
     synced = undefined
   }
-  return { armed, timelock, anyCallToVault, selectors: [...selectors], synced }
+  return { armed, timelock, anyCallToVault, lead: Number(lead), selectors: [...selectors], synced }
 }
 
 export async function fetchQueue(a: LiveAddresses, guard: Guard): Promise<QueueItem[]> {
@@ -289,10 +289,48 @@ async function reactiveTxs(a: LiveAddresses, user: Address, exits: Array<{ opera
   return found
 }
 
-export async function fetchExits(a: LiveAddresses, user: Address): Promise<ExitRecord[]> {
+/** Exits and warn-mode schedules for one depositor, from ExitGuard's event history. */
+export async function fetchActivity(
+  a: LiveAddresses,
+  user: Address,
+): Promise<{ exits: ExitRecord[]; scheduled: ScheduledExit[] }> {
   const logs = await history(a.exitGuard)
   const mine = (args: Record<string, unknown>) => same(args.user as string, user) && same(args.vault as string, a.vault)
 
+  const cancelled = new Map(
+    decoded(exitGuardAbi, 'ExitCancelled', logs)
+      .filter(e => mine(e.args))
+      .map(e => [(e.args.operationId as string).toLowerCase(), e.log.transactionHash] as const),
+  )
+  const finished = new Set(
+    [...decoded(exitGuardAbi, 'Exited', logs), ...decoded(exitGuardAbi, 'ExitSkipped', logs)]
+      .filter(e => mine(e.args))
+      .map(e => (e.args.operationId as string).toLowerCase()),
+  )
+  const scheduled: ScheduledExit[] = decoded(exitGuardAbi, 'ExitScheduled', logs)
+    .filter(e => mine(e.args))
+    .map(({ log, args }) => {
+      const op = (args.operationId as string).toLowerCase()
+      return {
+        operationId: args.operationId as Hex,
+        dueAt: Number(args.dueAt),
+        executesAt: Number(args.executesAt),
+        status: cancelled.has(op) ? 'cancelled' : finished.has(op) ? 'done' : 'scheduled',
+        txHash: log.transactionHash,
+        cancelTx: cancelled.get(op),
+      }
+    })
+  scheduled.sort((x, y) => y.dueAt - x.dueAt)
+
+  return { exits: await exitsFrom(a, user, logs, mine), scheduled }
+}
+
+async function exitsFrom(
+  a: LiveAddresses,
+  user: Address,
+  logs: RawLog[],
+  mine: (args: Record<string, unknown>) => boolean,
+): Promise<ExitRecord[]> {
   const exited = decoded(exitGuardAbi, 'Exited', logs).filter(e => mine(e.args))
   const skipped = decoded(exitGuardAbi, 'ExitSkipped', logs).filter(e => mine(e.args))
 

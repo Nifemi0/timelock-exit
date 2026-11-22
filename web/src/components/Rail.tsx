@@ -10,6 +10,10 @@ interface RailProps {
   effect?: string
   /** A matching change is queued and the exit has not confirmed yet. */
   inFlight?: boolean
+  /** Warn mode: when the exit is due (unix seconds), if it has not happened yet. */
+  scheduledAt?: number
+  /** The scheduled exit was cancelled. */
+  cancelled?: boolean
 }
 
 const START = 24
@@ -19,7 +23,7 @@ const BASE = 104
 const label = { fontFamily: 'Geist Mono, monospace', fontSize: 11, letterSpacing: 0.9 } as const
 
 /** The timelock window drawn as a ruler: queued, your exit, now, and the moment the change executes. */
-export function Rail({ queuedAt, executesAt, exitAt, now, effect, inFlight }: RailProps) {
+export function Rail({ queuedAt, executesAt, exitAt, now, effect, inFlight, scheduledAt, cancelled }: RailProps) {
   const ticks = (
     <>
       <defs>
@@ -79,7 +83,38 @@ export function Rail({ queuedAt, executesAt, exitAt, now, effect, inFlight }: Ra
         </>
       )}
 
-      {inFlight && exitX === undefined && (
+      {scheduledAt !== undefined && exitX === undefined && (
+        <>
+          <line
+            x1={at(scheduledAt)}
+            y1="46"
+            x2={at(scheduledAt)}
+            y2={BASE + 10}
+            stroke={cancelled ? '#555' : '#2F6BFF'}
+            strokeWidth="1"
+            strokeDasharray="3 3"
+          />
+          <rect
+            x={at(scheduledAt) - 6}
+            y={BASE - 6}
+            width="12"
+            height="12"
+            fill="#000"
+            stroke={cancelled ? '#555' : '#2F6BFF'}
+            strokeWidth="1.5"
+          />
+          <text
+            x={Math.min(at(scheduledAt), EXECUTE - 260)}
+            y="32"
+            fill={cancelled ? '#555' : '#2F6BFF'}
+            {...label}
+          >
+            {cancelled ? '[ EXIT CANCELLED: YOU STAYED ]' : `[ EXIT SCHEDULED ${time(scheduledAt)} ]`}
+          </text>
+        </>
+      )}
+
+      {inFlight && exitX === undefined && scheduledAt === undefined && (
         <>
           <rect className="blink" x={START + 34} y={BASE - 6} width="12" height="12" fill="#2F6BFF" />
           <text x={START + 40} y="32" fill="#2F6BFF" {...label}>

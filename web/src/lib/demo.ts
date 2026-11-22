@@ -13,8 +13,10 @@ const delay = 300
 export const demoData: AppData = {
   mode: 'demo',
   loading: false,
+  scheduled: [],
   guard: {
     armed: true,
+    lead: 4_294_967_295,
     timelock: '0x4b2e7a09c1d35f8e6a2b4c7d9e0f1a2b3c4d91c0',
     anyCallToVault: false,
     selectors: selectorsFor(['fee', 'upgrade', 'owner']),

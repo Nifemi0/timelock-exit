@@ -5,10 +5,10 @@ import { useSearchParams } from 'react-router-dom'
 import { getAddress, isAddress, type Address } from 'viem'
 import { live } from './config'
 import { demoData } from './demo'
-import { fetchExits, fetchGuard, fetchPosition, fetchQueue } from './chain'
+import { fetchActivity, fetchGuard, fetchPosition, fetchQueue } from './chain'
 import type { AppData, Guard } from './types'
 
-const NO_GUARD: Guard = { armed: false, anyCallToVault: false, selectors: [] }
+const NO_GUARD: Guard = { armed: false, lead: 0, anyCallToVault: false, selectors: [] }
 
 const EMPTY: AppData = {
   mode: 'live',
@@ -16,6 +16,7 @@ const EMPTY: AppData = {
   guard: NO_GUARD,
   queue: [],
   exits: [],
+  scheduled: [],
   position: {
     symbol: '',
     decimals: 18,
@@ -58,12 +59,12 @@ export function useAppData(): AppData {
     queryFn: async (): Promise<AppData> => {
       const a = live!
       const guard = address ? await fetchGuard(a, address) : NO_GUARD
-      const [queue, exits, position] = await Promise.all([
+      const [queue, activity, position] = await Promise.all([
         fetchQueue(a, guard),
-        address ? fetchExits(a, address) : Promise.resolve([]),
+        address ? fetchActivity(a, address) : Promise.resolve({ exits: [], scheduled: [] }),
         fetchPosition(a, address),
       ])
-      return { mode: 'live', loading: false, guard, queue, exits, position }
+      return { mode: 'live', loading: false, guard, queue, ...activity, position }
     },
   })
 

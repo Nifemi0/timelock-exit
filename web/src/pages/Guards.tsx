@@ -6,7 +6,7 @@ import { Cap } from '../components/bits'
 import { exitGuardAbi, tokenAbi, vaultAbi } from '../lib/abis'
 import { destination, live } from '../lib/config'
 import { amount, short } from '../lib/format'
-import { MAX_SELECTORS, presets, presetsIn, selectorsFor, type RuleId } from '../lib/rules'
+import { INSTANT, MAX_SELECTORS, describeLead, leadOptions, presets, presetsIn, selectorsFor, type RuleId } from '../lib/rules'
 import { useAppData, useViewedAddress } from '../lib/useAppData'
 import { useTx } from '../lib/useTx'
 import { wagmiConfig } from '../lib/wagmi'
@@ -22,13 +22,15 @@ export function Guards() {
 
   const [rules, setRules] = useState<RuleId[]>([])
   const [anyCall, setAnyCall] = useState(false)
+  const [lead, setLead] = useState<number>(leadOptions[0].seconds)
   const [deposit, setDeposit] = useState('')
 
   // Start the form from the guard that is already on-chain, once it has loaded.
-  const guardKey = `${guard.armed}:${guard.anyCallToVault}:${guard.selectors.join(',')}`
+  const guardKey = `${guard.armed}:${guard.anyCallToVault}:${guard.lead}:${guard.selectors.join(',')}`
   useEffect(() => {
     setRules(guard.armed ? presetsIn(guard.selectors) : ['fee', 'upgrade', 'owner'])
     setAnyCall(guard.armed ? guard.anyCallToVault : false)
+    setLead(guard.armed ? guard.lead : leadOptions[0].seconds)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guardKey])
 
@@ -56,6 +58,10 @@ export function Guards() {
     : picked.length > 0
       ? `Exit me when a ${picked.join(', or a ')} is queued.`
       : 'Pick at least one kind of change.'
+  const timing =
+    lead >= INSTANT
+      ? 'Pull me out the moment it is queued.'
+      : `Warn me first; unless I cancel, pull me out ${describeLead(lead)} it can execute.`
 
   async function arm() {
     const a = live
@@ -66,7 +72,7 @@ export function Guards() {
         address: a.exitGuard,
         abi: exitGuardAbi,
         functionName: 'arm',
-        args: [a.vault, a.timelock, anyCall, selectors],
+        args: [a.vault, a.timelock, anyCall, lead, selectors],
       }),
     )
   }
@@ -214,14 +220,32 @@ export function Guards() {
             <span className="hint">every call targeting it</span>
           </button>
 
+          <Cap name="When to exit" />
+          {leadOptions.map(o => {
+            const on = lead === o.seconds
+            return (
+              <button
+                type="button"
+                key={o.seconds}
+                className={on ? 'rule' : 'rule no'}
+                onClick={() => setLead(o.seconds)}
+                aria-pressed={on}
+              >
+                <span className="box">{on ? '(o)' : '( )'}</span>
+                {o.label}
+                <span className="hint">{o.hint}</span>
+              </button>
+            )
+          })}
+
           <div className="cell">
             <span className="tag">[ Your instruction ]</span>
             <h2 className="title" style={{ marginTop: 12 }}>
-              {sentence}
+              {sentence} {hasRule && timing}
             </h2>
             <p className="body">
               {selectors.length} of {MAX_SELECTORS} function selectors used. Named changes are caught on any contract,
-              so an upgrade routed through a proxy admin still counts.
+              so an upgrade routed through a proxy admin still counts. A lead longer than a change's delay exits at once.
             </p>
           </div>
 

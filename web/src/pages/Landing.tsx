@@ -57,13 +57,13 @@ export function Landing() {
         </div>
         <div className="step">
           <span className="n">02</span>
-          <h3>Close the tab.</h3>
-          <p>A reactive contract subscribes to the protocol's timelock and watches every queued call. No bot, no server, no alerts.</p>
+          <h3>Get warned.</h3>
+          <p>A reactive contract reads every queued call on the protocol's timelock. When one matches, you see it in plain English with the time your exit will fire. No bot, no server.</p>
         </div>
         <div className="step">
           <span className="n">03</span>
-          <h3>Get out first.</h3>
-          <p>When a matching change is queued, your shares are redeemed straight to your wallet, long before the delay runs out.</p>
+          <h3>Stay, or get out first.</h3>
+          <p>Harmless change? Cancel with one click and stay in. Otherwise do nothing: your shares are redeemed to your wallet before the change can execute.</p>
         </div>
       </div>
 
@@ -113,8 +113,8 @@ export function Landing() {
             <li>
               <span className="n">C</span>
               <span>
-                <b>It does not judge the change.</b> It exits on the rules you set, so narrow rules mean fewer false
-                exits.
+                <b>It does not decide for you.</b> It warns you and gives you most of the timelock delay to cancel;
+                only if you do nothing does it exit on the rules you set.
               </span>
             </li>
           </ul>

@@ -42,9 +42,9 @@ export const baseRpc: string = env.VITE_BASE_SEPOLIA_RPC || 'https://base-sepoli
 
 /**
  * First Base Sepolia block to read history from. Defaults to just before the
- * 15 Nov 2026 deployment (the timelock was created in block 59288812).
+ * v2 ExitGuard was deployed on 21 Nov 2026.
  */
-export const historyFromBlock = BigInt(Number(env.VITE_FROM_BLOCK) > 0 ? Number(env.VITE_FROM_BLOCK) : 59_288_000)
+export const historyFromBlock = BigInt(Number(env.VITE_FROM_BLOCK) > 0 ? Number(env.VITE_FROM_BLOCK) : 61_481_409)
 
 export const explorer = {
   base: 'https://sepolia.basescan.org',

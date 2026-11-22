@@ -1,12 +1,12 @@
 # Timelock Exit
 
-**Leave before the upgrade lands.** Timelock Exit watches a protocol's governance timelock for you. The moment a change you care about is queued, it redeems your deposit back to your wallet, before the delay expires and the change takes effect.
+**Leave before the upgrade lands.** Timelock Exit watches a protocol's governance timelock for you. When a change you care about is queued, it warns you and schedules your exit for a time you chose, before the change can execute. Cancel and you stay in; do nothing and your deposit is redeemed back to your wallet on time.
 
 **Live app: https://timelock-exit.vercel.app** · see the proven exit at [/app?account=0x5f5c…232F](https://timelock-exit.vercel.app/app?account=0x5f5cE7c47f5382e4198870D1904650BF1b88232F)
 
 Built for the [Reactive Omni Buildathon](https://dorahacks.io/hackathon/reactive-omni-buildathon/detail), "Set It and Forget It" track.
 
-> **Status: deployed to testnet and proven end to end on 15 Nov 2026.** A queued 99% exit-fee change was matched on Reactive Lasna and the depositor's 1,000 dUSD was redeemed on Base Sepolia **about 1 second after queueing**, with nearly 5 minutes of the timelock delay still left. 16 of 16 local tests pass (Foundry 1.9.0, solc 0.8.30). See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: v2 (warn, then exit) deployed to testnet and proven end to end on 20 Nov 2026.** Two fee changes were queued on a 10-minute timelock. The depositor was warned about both, cancelled one and stayed in for it, and did nothing about the other: Reactive Network's cron clock fired that exit at the deadline and 1,000 dUSD came back **6 min 27 s before the change could execute**. 26 of 26 local tests pass (Foundry 1.9.0, solc 0.8.30). v1 (exit immediately) was proven on 15 Nov and is still available as the "exit immediately" option. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## The problem
 
@@ -17,11 +17,13 @@ It only protects people who are watching. The queue is a public notice that almo
 ## What Timelock Exit does
 
 1. You deposit into an ERC-4626 vault as usual.
-2. You arm a guard: which timelock to watch and which queued changes should trigger an exit.
+2. You arm a guard: which timelock to watch, which queued changes matter, and how long before execution you want to be out (for example 1 hour, or "immediately").
 3. You approve your vault shares to `ExitGuard`.
 4. You close the tab.
 
-When a matching operation is queued, a reactive contract sees the `CallScheduled` event and calls back to redeem your shares, straight to your wallet. No bot, no server, no alert you have to act on.
+When a matching operation is queued, a reactive contract sees the `CallScheduled` event and records a warning on `ExitGuard` with the exact time your exit will fire. The app shows it in plain English. A harmless change? Cancel with one transaction and stay in. Otherwise do nothing: at the deadline the reactive contract, woken by Reactive Network's own cron, calls back to redeem your shares straight to your wallet. No bot, no server, no keeper.
+
+Why not always exit immediately? Most queued changes are harmless, and leaving means losing yield, paying gas and re-entering. Warn-then-exit gives you most of the timelock delay to decide, and the exit still happens automatically if you are away.
 
 ## How it works
 
@@ -40,7 +42,7 @@ When a matching operation is queued, a reactive contract sees the `CallScheduled
 | Contract | Chain | Role |
 |---|---|---|
 | [`ExitGuard`](src/ExitGuard.sol) | Base Sepolia | Holds guards, receives the callback, redeems shares to their owner. Never holds user funds. |
-| [`TimelockSentinel`](src/TimelockSentinel.sol) | Reactive Lasna | Mirrors guards from `ExitGuard` events, subscribes to each watched timelock, requests exits. |
+| [`TimelockSentinel`](src/TimelockSentinel.sol) | Reactive Lasna | Mirrors guards from `ExitGuard` events, subscribes to each watched timelock, schedules warnings, and fires exits on Reactive's cron at the deadline. |
 | [`DemoVault`](src/demo/DemoVault.sol), [`MockToken`](src/demo/MockToken.sol) | Base Sepolia | Demo scaffolding: a vault whose timelock can raise the exit fee to 99%. |
 
 The timelock itself is an unmodified OpenZeppelin `TimelockController`. Timelock Exit needs no cooperation from the protocol it watches.
@@ -48,7 +50,8 @@ The timelock itself is an unmodified OpenZeppelin `TimelockController`. Timelock
 Reactive Network does two jobs here, and both are essential:
 
 - **Registry sync.** Users only ever transact on the chain their money is on. The sentinel learns about guards by reacting to `GuardArmed` / `GuardDisarmed` events, and subscribes to or unsubscribes from timelocks at runtime as guards come and go.
-- **Queue watching.** `CallScheduled` is decoded on-chain, matched against each guard's rule, and turned into a callback.
+- **Queue watching.** `CallScheduled` is decoded on-chain, matched against each guard's rule, and turned into a warning callback (or an immediate exit).
+- **Deadline clock.** Pending exits are fired from Reactive's cron events. The sentinel subscribes to the slowest of the four cron streams (about every 3 h, 17 min, 2 min or 10 s) that still meets its nearest deadline, and steps down as the deadline approaches. Each tick costs about 0.0126 lREACT, so a 48-hour timelock needs about 50 ticks instead of about 16,000 on the fastest clock. The first v2 deployment used the 10-second clock throughout, ran out of lREACT before its deadline and missed the exit; that failure is why the clock is progressive.
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -101,6 +104,37 @@ docs/
 
 ## Deployed addresses
 
+### v2: warn, then exit (current, used by the live app)
+
+| Contract | Chain | Address |
+|---|---|---|
+| TimelockSentinel | Reactive Lasna (5318007) | [`0xC36C9d6d737D31B6c6ABf4E1338Ba1bC3b05Dc7a`](https://lasna.reactscan.net/address/0xC36C9d6d737D31B6c6ABf4E1338Ba1bC3b05Dc7a) |
+| ExitGuard | Base Sepolia (84532) | [`0x8b688A5485ab43769bb9C03f6A6235A74939d58A`](https://sepolia.basescan.org/address/0x8b688A5485ab43769bb9C03f6A6235A74939d58A) |
+| Demo TimelockController (300 s minimum delay) | Base Sepolia | [`0x206f44eA3e211eaC401EAfF7c35C568413227c67`](https://sepolia.basescan.org/address/0x206f44eA3e211eaC401EAfF7c35C568413227c67) |
+| DemoVault | Base Sepolia | [`0x1839423CFb5A7d2798F847CacAD650062aB7E143`](https://sepolia.basescan.org/address/0x1839423CFb5A7d2798F847CacAD650062aB7E143) |
+| MockToken (dUSD) | Base Sepolia | [`0x12EbefD0022adB324B22eB0469A9Da00Be91Bb8A`](https://sepolia.basescan.org/address/0x12EbefD0022adB324B22eB0469A9Da00Be91Bb8A) |
+
+#### The v2 run, on-chain (20 Nov 2026, UTC)
+
+The guard: selector `setExitFee`, exit 480 s (8 min) before execution. Both changes were queued with a 600 s delay, so each exit was due 120 s after queueing.
+
+| # | Step | Chain | Transaction |
+|---|---|---|---|
+| 1 | Guard armed, lead 480 s (`GuardArmed`) | Base Sepolia | [`0xd41a…2635`](https://sepolia.basescan.org/tx/0xd41a1ce902252b213df2f4dd2093dd78a762ddd72bd18fb2784d2c85c1582635) |
+| 2 | Guard mirrored, timelock subscribed | Reactive Lasna | [`0x6e97…554c`](https://lasna.reactscan.net/tx/0x6e97b3b1c5ce1a3c4dda955615365b37e87da3613e7e0bc5534037129dc1554c) |
+| 3 | `setExitFee(100)` queued | Base Sepolia | [`0xfbfd…7968`](https://sepolia.basescan.org/tx/0xfbfd0f2e121b7fb560d7dd9eacba78a5fd1d339d3f15c41e9a47f70169077968) |
+| 4 | `setExitFee(9900)` queued | Base Sepolia | [`0x44e1…e959`](https://sepolia.basescan.org/tx/0x44e1fd0212e960973c49062f800ac517b470fd48a6c87da24dd3208774bbe959) |
+| 5 | Both matched and scheduled, clock set to the 2-minute stream (`ExitScheduled`, `ClockSet`) | Reactive Lasna | [`0x7083…324a`](https://lasna.reactscan.net/tx/0x70830e128c9caea7401eb995ef91cb2095dda5b36fed87b23570b0600300324a), [`0x9f4a…bc00`](https://lasna.reactscan.net/tx/0x9f4a86f0fc83ea6a0edce62b1eeeeca61dc51aea78293750acc1692bb788bc00) |
+| 6 | Warnings recorded with exit times (`ExitScheduled`) | Base Sepolia | [`0xf137…97da`](https://sepolia.basescan.org/tx/0xf13704b74ae1366d5047b012155a0a39cc08afc1575586a1a00c3f5799c297da), [`0xb7c9…7b2e`](https://sepolia.basescan.org/tx/0xb7c97bb601d73935409125624a534baec3da3ecd8c5017f309310b3ebd457b2e) |
+| 7 | Depositor cancels the exit for the 1% change (`ExitCancelled`) | Base Sepolia | [`0xd46f…580a`](https://sepolia.basescan.org/tx/0xd46ffc3a0edb825c20f5526b53a04f64b459cf30efd2e59b355bc4d9a919580a) |
+| 8 | Sentinel drops it | Reactive Lasna | [`0x19bc…dbd8`](https://lasna.reactscan.net/tx/0x19bcb736b2e9dbfdde930e26fb0a534aada5d4212be939881c25a70cf9cfbdd8) |
+| 9 | Cron tick past the deadline fires the 99% exit, clock stops (`ExitRequested`, `ClockSet(0)`) | Reactive Lasna | [`0xa9ee…e446`](https://lasna.reactscan.net/tx/0xa9ee0cf13a25d5b9133c21a4dedab002364c6be375d79b3ed6cd883b7d5ee446) |
+| 10 | 1,000 dUSD redeemed to the depositor (`Exited`) | Base Sepolia | [`0xf806…b51f`](https://sepolia.basescan.org/tx/0xf806af8f21b03bbd5c9d35bbea7a636b4b1f97a05832a02e85a5f36fd602b51f) |
+
+Timing by block timestamp: queued at 23:43:55, exit due 23:45:54, fired on Lasna at 23:47:26 (92 s after the due time, within the 2-minute clock's granularity, which the lead time absorbs), redeemed at 23:47:28. The change could not execute until 23:53:55: **387 s to spare**. The whole run cost the sentinel about 0.15 lREACT.
+
+### v1: exit immediately (15 Nov 2026)
+
 | Contract | Chain | Address |
 |---|---|---|
 | TimelockSentinel | Reactive Lasna (5318007) | [`0xa00b864fFBC6992195fFB649F5BC36a50fBD6D59`](https://lasna.reactscan.net/address/0xa00b864fFBC6992195fFB649F5BC36a50fBD6D59) |
@@ -109,7 +143,7 @@ docs/
 | DemoVault | Base Sepolia | [`0x8687F31ebF4e4CCf7d0c1D6082eE7F34D91BB5D2`](https://sepolia.basescan.org/address/0x8687F31ebF4e4CCf7d0c1D6082eE7F34D91BB5D2) |
 | MockToken (dUSD) | Base Sepolia | [`0x035570BDDb0FAc4cB065e6900eA800AAE5174a7A`](https://sepolia.basescan.org/address/0x035570BDDb0FAc4cB065e6900eA800AAE5174a7A) |
 
-### The full loop, on-chain
+#### The v1 run, on-chain
 
 | # | Step | Chain | Transaction |
 |---|---|---|---|
@@ -123,13 +157,15 @@ docs/
 
 Step 3 is in block 59289096 and step 5 in block 59289104: 8 blocks, about 1 second by block timestamp. The change could not execute until 300 seconds after step 3.
 
-The live app shows this position read-only at [timelock-exit.vercel.app/app?account=0x5f5c…232F](https://timelock-exit.vercel.app/app?account=0x5f5cE7c47f5382e4198870D1904650BF1b88232F).
+The live app now reads the v2 contracts and shows the v2 run read-only at [timelock-exit.vercel.app/app?account=0x5f5c…232F](https://timelock-exit.vercel.app/app?account=0x5f5cE7c47f5382e4198870D1904650BF1b88232F).
 
 ## Known limitations
 
 - OpenZeppelin `TimelockController` only. Compound-style timelocks (`QueueTransaction`) are not watched yet.
 - ERC-4626 vaults only, and only for the liquid part of a position: if the vault has a withdrawal queue or a redeem limit, the exit redeems what the vault allows.
-- At most 50 guards per timelock and 8 selectors per guard.
+- At most 50 guards per timelock, 8 selectors per guard and 50 pending exits per sentinel.
+- **Exits depend on the sentinel holding lREACT.** If it runs dry or goes into debt, Reactive stops delivering and pending exits are silently missed. The depositor is no worse off than without the tool, but believes they are covered. The progressive clock keeps the cost low; a sentinel balance monitor in the app is on the roadmap.
+- The deadline is met to within the granularity of the cron stream in use. The sentinel picks a stream whose period fits within a quarter of the lead time, so lead times under a few minutes are not reliable.
 - Callback delivery is paid from `ExitGuard`'s own balance, funded by the operator. Per-user gas accounting is on the roadmap.
 - Unaudited hackathon code. Testnet only.
 
